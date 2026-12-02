@@ -4,7 +4,7 @@
 
 **GitHub 저장소를 내 PC의 격리된 컨테이너에서 직접 설치·실행해 보고<br>판정 · 사용법 · 스크린샷으로 남기는 Claude 스킬**
 
-![version](https://img.shields.io/badge/version-v0.1-blue)
+[![release](https://img.shields.io/github/v/release/spro1/sandbox-eval)](https://github.com/spro1/sandbox-eval/releases/latest)
 ![python](https://img.shields.io/badge/python-3.10%2B-3776AB?logo=python&logoColor=white)
 ![runtime](https://img.shields.io/badge/runtime-Podman%20%7C%20nerdctl%20%7C%20Docker-892CA0?logo=podman&logoColor=white)
 ![deps](https://img.shields.io/badge/dependencies-stdlib%20only-success)
