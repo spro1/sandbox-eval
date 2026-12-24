@@ -229,6 +229,9 @@ class Sandbox:
         a = ["--platform", f"linux/{self.arch}", "--hostname", "sandbox",
              "--user", "10001:10001", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
              "--read-only",
+             # PID 1 is `sleep infinity`, which ignores SIGTERM: without this, `podman rm -f` waits out
+             # the 10 s stop timeout for every container (measured on podman only).
+             "--stop-signal", "KILL",
              "--tmpfs", "/tmp:rw,exec,nosuid,size=512m,mode=1777",
              "--tmpfs", "/home/sbx:rw,exec,nosuid,size=1g,mode=1777",
              "--pids-limit", "512", "--memory", memory, "--cpus", str(cpus)]
