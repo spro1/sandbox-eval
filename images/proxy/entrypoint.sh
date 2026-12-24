@@ -12,10 +12,12 @@ ConnectPort 443
 LogLevel Connect
 EOF
 if [ "${SBX_ALLOW:-}" = "*" ]; then
-  # open mode: any public host name, but never IP literals, single-label names (other containers,
-  # localhost) or internal/link-local names (host.containers.internal, *.local) -- the host and LAN stay unreachable
-  printf '%s\n' '^[0-9.]+$' '^\[?[0-9a-fA-F:]+\]?$' '^[^.]+$' '(^|\.)(internal|local|localhost|lan|home|arpa)$' > /tmp/filter
-  printf 'Filter "/tmp/filter"\nFilterDefaultDeny No\nFilterExtended Yes\n' >> "$conf"
+  # open mode: any public host name, but never IP literals (dotted, hex, octal, IPv6), names with a
+  # trailing dot, single-label names (other containers, localhost) or internal/link-local names
+  # (host.containers.internal, *.local). The patterns are in open-deny.txt.
+  # shortcut: names are filtered, not the addresses they resolve to, so a public name that points at a
+  # private address still gets through; upgrade to a proxy that checks the resolved address.
+  printf 'Filter "/open-deny.txt"\nFilterDefaultDeny No\nFilterExtended Yes\n' >> "$conf"
 else
   : > /tmp/filter
   for h in ${SBX_ALLOW:-}; do

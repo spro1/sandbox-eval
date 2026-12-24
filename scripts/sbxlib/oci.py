@@ -20,6 +20,7 @@ ALLOWED_EXT = {".png", ".gif", ".json", ".md", ".txt", ".log"}
 MAX_FILE, MAX_TOTAL = 20 << 20, 200 << 20
 MAX_STREAM = MAX_TOTAL + (64 << 20)  # tar bytes read from a container, including rejected members
 MAX_OUTPUT = 2 << 20  # bytes kept per stream of one step; the rest is drained and dropped
+PROXY_LOG_LINES = 20000  # the sandbox decides how many connections the proxy logs
 PNG_SIG = b"\x89PNG\r\n\x1a\n"
 SANDBOX_PATH = "/work/.global/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 
@@ -32,8 +33,12 @@ def _env():
     return {k: v for k, v in os.environ.items() if k in ENV_KEEP or k.startswith(ENV_PREFIX)}
 
 
-def call(bin, args, input=None, timeout=None, check=True):
-    p = subprocess.run([bin, *args], input=input, capture_output=True, timeout=timeout, env=_env())
+def call(bin, args, input=None, timeout=120, check=True):
+    """A runtime CLI that hangs (VM down, daemon stuck) must not hang the run: it counts as a failure."""
+    try:
+        p = subprocess.run([bin, *args], input=input, capture_output=True, timeout=timeout, env=_env())
+    except subprocess.TimeoutExpired:
+        p = subprocess.CompletedProcess([bin, *args], 124, b"", f"timed out after {timeout}s".encode())
     if check and p.returncode != 0:
         msg = p.stderr.decode("utf-8", "replace").strip()[-800:]
         raise SbxError(f"{bin} {' '.join(args[:2])} failed: {msg}")
@@ -288,7 +293,9 @@ class Sandbox:
         raise SbxError("proxy did not start: " + self.stop_proxy()[-500:])
 
     def stop_proxy(self):
-        p = self._c("logs", self.proxy, check=False)
+        # shortcut: --tail bounds what we read, not the runtime's own log file; add a log size option
+        # once one is known to work on docker, podman and nerdctl alike.
+        p = self._c("logs", "--tail", str(PROXY_LOG_LINES), self.proxy, check=False)
         self._c("rm", "-f", self.proxy, check=False)
         return (p.stdout + p.stderr).decode("utf-8", "replace") if p.returncode == 0 else ""
 

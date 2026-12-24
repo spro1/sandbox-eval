@@ -288,6 +288,7 @@ scripts/sbx run plan.json --env-file /tmp/keys.env --allow-secrets
 ```
 
 - 키 파일의 변수는 샌드박스 컨테이너에만 들어갑니다. 값이 호스트 프로세스 목록에 보이지 않도록 파일 경로로 넘깁니다.
+- 키 파일에는 `PATH`, `HOME`, `USER`, `LOGNAME`, `TMPDIR`, `LANG`과 `XDG_`, `DOCKER_`, `CONTAINER_`, `CONTAINERD_`로 시작하는 이름을 넣을 수 없습니다. 호스트의 컨테이너 런타임 CLI가 읽는 변수이므로, 아무것도 시작하기 전에 실행을 거부합니다.
 - 실행 단계는 기본적으로 네트워크가 끊겨 있습니다. 외부 API를 불러야 하면 `"run": {"mode": "allowlist", "extra_hosts": ["api.openai.com"]}`처럼 그 도메인만 열고 `--allow-run-hosts`를 붙입니다.
 
 > [!WARNING]
