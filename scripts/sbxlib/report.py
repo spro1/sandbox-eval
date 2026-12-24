@@ -16,8 +16,16 @@ def read_steps(out):
     path = os.path.join(out, "logs", "steps.jsonl")
     if not os.path.exists(path):
         return []
+    out = []
     with open(path, encoding="utf-8") as f:
-        return [json.loads(ln) for ln in f if ln.strip()]
+        for ln in f:
+            try:
+                r = json.loads(ln)
+            except ValueError:
+                continue  # a line cut short by a killed run must not block every later run
+            if isinstance(r, dict):
+                out.append(r)
+    return out
 
 
 def last_attempt(out):

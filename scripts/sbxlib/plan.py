@@ -58,7 +58,7 @@ def hosts(plan, root, phase="install"):
         with open(os.path.join(root, "profiles", f"{p}.txt"), encoding="utf-8") as f:
             out |= {ln.strip() for ln in f if ln.strip() and not ln.startswith("#")}
     out |= set(inst.get("extra_hosts") or [])
-    bad = [h for h in out if not HOST_RE.match(h)]
+    bad = [h for h in out if not HOST_RE.fullmatch(h)]
     if bad:
         raise ValueError(f"invalid host in allowlist: {bad}")
     return out
@@ -185,7 +185,7 @@ def validate(plan, root):
         err(f"schema must be {SCHEMA}")
     src = plan.get("source") or {}
     u = urlparse(str(src.get("repo", "")))
-    if u.scheme != "https" or not u.hostname or not HOST_RE.match(u.hostname) or u.username or u.port:
+    if u.scheme != "https" or not u.hostname or not HOST_RE.fullmatch(u.hostname) or u.username or u.port:
         err("source.repo must be an https repository URL")
     if not COMMIT_RE.fullmatch(str(src.get("commit", ""))):
         err("source.commit must be 7-40 lowercase hex characters")
@@ -222,7 +222,7 @@ def validate(plan, root):
         if p not in profiles(root):
             err(f"unknown network profile: {p} (available: {sorted(profiles(root))})")
     extra = inst.get("extra_hosts") or []
-    if any(not HOST_RE.match(str(h)) for h in extra):
+    if any(not HOST_RE.fullmatch(str(h)) for h in extra):
         err("extra_hosts must be exact host names (no wildcards)")
     elif extra:
         warn("allow-extra-hosts", f"allow hosts outside profiles: {', '.join(extra)}")
@@ -237,7 +237,7 @@ def validate(plan, root):
             if p not in profiles(root):
                 err(f"network.run: unknown network profile {p}")
         run_hosts = run.get("extra_hosts") or []
-        if any(not HOST_RE.match(str(h)) for h in run_hosts):
+        if any(not HOST_RE.fullmatch(str(h)) for h in run_hosts):
             err("network.run.extra_hosts must be exact host names (no wildcards)")
         elif not run_hosts and not run.get("profiles"):
             err("network.run.mode allowlist needs profiles or extra_hosts")

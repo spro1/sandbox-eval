@@ -285,6 +285,7 @@ scripts/sbx run plan.json --env-file /tmp/keys.env --allow-secrets
 ```
 
 - Variables in the key file go only into the sandbox container. They are passed as a file path so the values do not show up in the host process list.
+- The key file may not set `PATH`, `HOME`, `USER`, `LOGNAME`, `TMPDIR`, `LANG`, or any name starting with `XDG_`, `DOCKER_`, `CONTAINER_` or `CONTAINERD_`. The container runtime CLI on the host reads these, so the run is refused before anything starts.
 - The run phase has no network by default. If the tool must call an external API, open only that domain, as in `"run": {"mode": "allowlist", "extra_hosts": ["api.openai.com"]}`, and add `--allow-run-hosts`.
 
 > [!WARNING]

@@ -41,7 +41,8 @@ def env_keys(path):
 
 
 def redact(text, secrets):
-    """Replace secret values (8+ chars) with <redacted:NAME> before anything reaches logs, reports or screenshots."""
+    """Replace secret values (8+ chars) with <redacted:NAME> before text reaches logs, reports or terminal
+    screenshots. Browser screenshots are pictures of what the web app rendered and cannot be redacted."""
     for k, v in sorted(secrets.items(), key=lambda kv: -len(kv[1])):  # longest first: no partial leaks
         if len(v) >= 8:
             text = text.replace(v, f"<redacted:{k}>")
@@ -55,6 +56,16 @@ ID_RE = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}
 def scrub_ids(text):
     """Session, message, request and tool-call ids from a model run are not evidence; keep them out of results."""
     return ID_RE.sub("<id>", text)
+
+
+def work_usage(du_output):
+    """MB used under /work from `du -sxm /work 2>&1`, or None when the number cannot be trusted:
+    du failed, or it could not read a directory, which hides whatever is inside from the total."""
+    last = du_output.strip().splitlines()[-1:]
+    mb = last[0].split("\t")[0] if last else ""
+    if "Permission denied" in du_output or not mb.isdigit():
+        return None
+    return int(mb)
 
 
 def _cut(text, n):
@@ -124,7 +135,7 @@ def image(sbx, name):
     return tag, sbx.ensure_image(tag, ctx)
 
 
-def capture(sbx, items, theme, out):
+def capture(sbx, items, theme, out, secret_values):
     tag, _ = image(sbx, "capture")
     # browser items need to reach the sandbox; otherwise the capture container has no network at all
     sbx.start_capture(tag, sbx.net_int if any(i["kind"] == "browser" for i in items) else "none")
@@ -141,7 +152,11 @@ def capture(sbx, items, theme, out):
     _, rejected = sbx.copy_out(sbx.cap, "/tmp/out", shots)
     results = os.path.join(shots, "browser.json")
     if os.path.exists(results):
-        shutil.move(results, os.path.join(out, "logs", "browser.json"))
+        with open(results, encoding="utf-8", errors="replace") as f:
+            text = f.read()
+        os.remove(results)
+        with open(os.path.join(out, "logs", "browser.json"), "w", encoding="utf-8") as f:
+            f.write(redact(text, secret_values))  # page errors can quote what the web app printed
     return rejected
 
 
@@ -189,6 +204,9 @@ def run(args):
     errors, warnings = P.validate(plan, ROOT)
     secret_values = env_values(args.env_file)
     keys = set(secret_values)
+    clash = sorted(k for k in keys if k in oci.ENV_KEEP or k.startswith(oci.ENV_PREFIX))
+    if clash:  # these would also change how the runtime CLI itself runs on the host
+        errors.append(f"--env-file may not set {', '.join(clash)}: the container runtime CLI reads them")
     if args.env_file:
         warnings.append(("allow-secrets", f"inject real keys: {', '.join(sorted(keys)) or '(none)'}"))
     for e in errors:
@@ -201,6 +219,9 @@ def run(args):
     if missing:
         return 2
 
+    if secret_values and any(s.get("capture") == "browser" for s in plan["steps"]):
+        print("warning: browser screenshots are not redacted; a page that shows a key puts it in shots/ and report.html")
+
     src = plan["source"]
     name = os.path.basename(urlparse(src["repo"]).path.rstrip("/")).removesuffix(".git")
     out = os.path.join(args.out, f"{name}@{src['commit'][:7]}")
@@ -208,8 +229,13 @@ def run(args):
     meta_path = os.path.join(out, "logs", "run.json")
     prev = {}
     if os.path.exists(meta_path):
-        with open(meta_path, encoding="utf-8") as f:
-            prev = json.load(f)
+        try:
+            with open(meta_path, encoding="utf-8") as f:
+                prev = json.load(f)
+        except ValueError:
+            prev = {}  # cut short by a killed run; the attempt number still comes from steps.jsonl
+        if not isinstance(prev, dict):
+            prev = {}
     with open(os.path.join(out, "plan.json"), "w", encoding="utf-8") as f:
         json.dump(plan, f, ensure_ascii=False, indent=2)
     attempt = max(prev.get("attempt", 0), report.last_attempt(out)) + 1
@@ -266,21 +292,25 @@ def run(args):
         print(f"[{status:7}] {step['id']} ({res['seconds']}s)" + (f" — {'; '.join(reasons)}" if reasons else ""),
               flush=True)
 
-    def work_mb():
-        r = sbx.exec("du -sxm /work | cut -f1", 120)
-        mb = r["stdout"].strip()
-        return int(mb) if r["exit"] == 0 and mb.isdigit() else 0
+    def over_limit():
+        """Why /work is past its limit, or None. An unmeasurable /work counts as past it.
+        shortcut: du runs as the sandbox user, so files deleted but still open are not counted;
+        a size limit on the volume itself is the real fix once one works on every supported runtime."""
+        mb = work_usage(sbx.exec("du -sxm /work 2>&1", 120)["stdout"])
+        if mb is None:
+            return "/work usage could not be measured (unreadable directory or du failed), step stopped"
+        return f"/work usage exceeded {WORK_LIMIT_MB}MB ({mb}MB), step stopped" if mb > WORK_LIMIT_MB else None
 
     def watched(cmd, limit, **kw):
         """Run a step while checking /work every 0.5 s; past the limit, stop every sandbox process.
         Returns (result, reason or None)."""
-        stop, used = threading.Event(), []
+        stop, why = threading.Event(), []
 
         def watch():
             while not stop.wait(0.5):
-                mb = work_mb()
-                if mb > WORK_LIMIT_MB:
-                    used.append(mb)
+                reason = over_limit()
+                if reason:
+                    why.append(reason)
                     sbx.exec("kill -9 -1", 10)  # every sandbox process except PID 1 (the container's sleep)
                     return
 
@@ -291,9 +321,15 @@ def run(args):
         finally:
             stop.set()
             t.join(130)
-        if not used and work_mb() > WORK_LIMIT_MB:  # a fast writer can finish between two checks
-            used.append(work_mb())
-        return res, (f"/work usage exceeded {WORK_LIMIT_MB}MB ({used[0]}MB), step stopped" if used else None)
+        if not why:  # a fast writer can finish between two checks
+            why.append(over_limit())
+        return res, why[0]
+
+    def run_step(step, cmd, limit, **kw):
+        """Run one plan step. Returns (result, status, reasons)."""
+        res, disk = watched(cmd, limit, workdir="/work/src", **kw)
+        status, reasons = ("fail", [disk]) if disk else check_expect(sbx, step, res)
+        return res, status, reasons
 
     signal.signal(signal.SIGTERM, _interrupt)
     deadline = time.monotonic() + total
@@ -319,8 +355,7 @@ def run(args):
             if not ok or left <= 0:
                 record(step, None, "skipped", ["an earlier step failed" if not ok else "total timeout reached"])
                 continue
-            res, disk = watched(step["run"], min(P.duration(step.get("timeout"), 300), left), workdir="/work/src")
-            status, reasons = ("fail", [disk]) if disk else check_expect(sbx, step, res)
+            res, status, reasons = run_step(step, step["run"], min(P.duration(step.get("timeout"), 300), left))
             record(step, res, status, reasons)
             ok = status == "pass"
 
@@ -340,8 +375,7 @@ def run(args):
             limit = min(P.duration(step.get("timeout"), 300), left)
             cap = step.get("capture", "none")
             if cap == "browser":
-                res, disk = watched(browser_start(step, limit), limit, workdir="/work/src", secrets=secret_values)
-                status, reasons = ("fail", [disk]) if disk else check_expect(sbx, step, res)
+                res, status, reasons = run_step(step, browser_start(step, limit), limit, secrets=secret_values)
                 if status != "pass":
                     record(step, res, status, reasons)
                     continue
@@ -350,8 +384,7 @@ def run(args):
                               "port": step["browser"]["port"], "pages": step["browser"]["pages"],
                               "contains": (step.get("expect") or {}).get("page_contains")})
                 continue
-            res, disk = watched(step["run"], limit, tty=cap != "claude", workdir="/work/src", secrets=secret_values)
-            status, reasons = ("fail", [disk]) if disk else check_expect(sbx, step, res)
+            res, status, reasons = run_step(step, step["run"], limit, tty=cap != "claude", secrets=secret_values)
             shown = redact(res["stdout"] + res["stderr"], secret_values)
             if cap == "claude":
                 try:
@@ -371,7 +404,8 @@ def run(args):
         page_results = None
         if items:
             try:
-                meta["rejected_files"] = capture(sbx, items, (plan.get("capture") or {}).get("theme", "dark"), out)
+                meta["rejected_files"] = capture(sbx, items, (plan.get("capture") or {}).get("theme", "dark"), out,
+                                                 secret_values)
                 page_results = load_page_results(out)
             except (oci.SbxError, OSError, ValueError) as e:
                 meta["capture_error"] = str(e)

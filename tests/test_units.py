@@ -328,5 +328,44 @@ class CopyOutTest(unittest.TestCase):
             self.assertEqual(len(rejected), 5)
 
 
+class HardeningTest(unittest.TestCase):
+    def test_open_mode_filter(self):
+        import re
+        with open(os.path.join(ROOT, "images", "proxy", "open-deny.txt"), encoding="utf-8") as f:
+            deny = [re.compile(ln.strip(), re.I) for ln in f if ln.strip()]
+        for host, blocked in [
+            ("example.com", False), ("registry.npmjs.org", False), ("s3.eu-west-1.amazonaws.com", False), ("0x0.st", False),
+            ("192.168.1.1", True), ("0xc0.0xa8.0x1.0x1", True), ("0300.0250.1.1", True), ("192.168.1.0x1", True),
+            ("[::1]", True), ("localhost", True), ("localhost.", True), ("example.com.", True),
+            ("host.docker.internal", True), ("host.containers.internal.", True), ("printer.local", True),
+            ("foo.1", True), ("sbx-1234-box", True),
+        ]:
+            self.assertEqual(any(d.search(host) for d in deny), blocked, host)
+
+    def test_host_with_newline_rejected(self):
+        p = copy.deepcopy(GOOD)
+        p["network"]["install"]["extra_hosts"] = ["evil.com\n"]
+        self.assertTrue(any("extra_hosts" in e for e in P.validate(p, ROOT)[0]))
+
+    def test_work_usage_fails_closed(self):
+        self.assertEqual(runner.work_usage("12\t/work\n"), 12)
+        self.assertEqual(runner.work_usage("du: cannot access '/work/x': No such file or directory\n12\t/work\n"), 12)
+        self.assertIsNone(runner.work_usage("du: cannot read directory '/work/d': Permission denied\n1\t/work\n"))
+        self.assertIsNone(runner.work_usage(""))
+
+    def test_cut_log_line_is_skipped(self):
+        with tempfile.TemporaryDirectory() as d:
+            os.makedirs(os.path.join(d, "logs"))
+            with open(os.path.join(d, "logs", "steps.jsonl"), "w", encoding="utf-8") as f:
+                f.write('{"id": "a", "attempt": 2}\n{"id": "b", "att')
+            self.assertEqual(report.last_attempt(d), 2)
+
+    def test_hung_cli_is_a_failure_not_a_hang(self):
+        hang = ["-c", "import time; time.sleep(30)"]
+        self.assertEqual(oci.call(sys.executable, hang, timeout=1, check=False).returncode, 124)
+        with self.assertRaises(oci.SbxError):
+            oci.call(sys.executable, hang, timeout=1)
+
+
 if __name__ == "__main__":
     unittest.main()
